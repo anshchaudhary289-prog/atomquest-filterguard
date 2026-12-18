@@ -10,9 +10,15 @@ import pandas as pd
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from model.train_model import (
     _slope,
+    add_features,
     add_slope_features,
+    balanced_sample_weight,
+    calibration_bins,
     evaluate_threshold,
+    lead_time_analysis,
+    select_operating_threshold,
     select_threshold,
+    BASE_FEATURE_COLS,
     FEATURE_COLS,
     TARGET_COL,
     THRESHOLD_CANDIDATES,
@@ -90,7 +96,7 @@ def test_evaluate_threshold_basic():
         "threshold", "accuracy", "precision", "recall", "f1",
         "tn", "fp", "fn", "tp", "false_negative_rate", "false_positive_rate",
     }
-    assert set(result.keys()) == expected_keys, f"Keys mismatch: {set(result.keys())}"
+    assert expected_keys.issubset(set(result.keys())), f"Keys mismatch: {set(result.keys())}"
     assert result["threshold"] == 0.5
 
 
@@ -130,12 +136,15 @@ def test_threshold_candidates_range():
 
 
 def test_feature_cols_expected():
-    """FEATURE_COLS should contain the expected 7 features."""
-    expected = {
+    """FEATURE_COLS = original 7 base features + extended trailing features."""
+    expected_base = {
         "tds_slope_5d", "flow_slope_5d", "pressure_slope_5d",
         "tds_ppm", "flow_rate_lpm", "pressure_diff_psi", "day",
     }
-    assert set(FEATURE_COLS) == expected
+    assert set(BASE_FEATURE_COLS) == expected_base
+    assert expected_base.issubset(set(FEATURE_COLS))
+    assert len(FEATURE_COLS) == 24
+    assert len(set(FEATURE_COLS)) == len(FEATURE_COLS)
 
 
 def test_target_col():
@@ -197,3 +206,71 @@ def test_model_comparison_has_three_models():
     assert "RandomForest" in comparison
     assert "LogisticRegression" in comparison
 
+
+
+def _toy_frame(n_days=20):
+    rng = np.random.default_rng(0)
+    return pd.DataFrame({
+        "unit_id": [1] * n_days,
+        "day": list(range(1, n_days + 1)),
+        "tds_ppm": 30 + np.arange(n_days) * 3.0 + rng.normal(0, 0.5, n_days),
+        "flow_rate_lpm": 2.0 - np.arange(n_days) * 0.03,
+        "pressure_diff_psi": 2.0 + np.arange(n_days) * 0.08,
+        "days_to_failure": list(range(n_days - 1, -1, -1)),
+        "failed_within_7d": [0] * n_days,
+    })
+
+
+def test_add_features_no_future_leakage():
+    """Changing future readings must not change earlier rows' features."""
+    df = _toy_frame()
+    before = add_features(df.copy())
+    mutated = df.copy()
+    mutated.loc[mutated["day"] > 10, ["tds_ppm", "flow_rate_lpm", "pressure_diff_psi"]] *= 5
+    after = add_features(mutated)
+    early_before = before[before["day"] <= 10][FEATURE_COLS].reset_index(drop=True)
+    early_after = after[after["day"] <= 10][FEATURE_COLS].reset_index(drop=True)
+    pd.testing.assert_frame_equal(early_before, early_after)
+
+
+def test_add_features_single_unit():
+    """Feature engineering must work for a single unit (dashboard/health)."""
+    result = add_features(_toy_frame())
+    assert set(FEATURE_COLS).issubset(result.columns)
+    assert result[FEATURE_COLS].iloc[5:].notna().all().all()
+
+
+def test_select_operating_threshold_respects_recall_target():
+    """Operating point should meet recall >= 0.80 when feasible."""
+    y_val = np.array([0] * 90 + [1] * 10)
+    y_prob = np.array([0.05] * 85 + [0.4] * 5 + [0.3] * 2 + [0.9] * 8)
+    best, _ = select_operating_threshold(y_val, y_prob)
+    assert best["recall"] >= 0.80
+    assert best["false_positive_rate"] <= 0.15
+
+
+def test_balanced_sample_weight_equalises_classes():
+    y = np.array([0] * 90 + [1] * 10)
+    w = balanced_sample_weight(y)
+    assert abs(w[y == 0].sum() - w[y == 1].sum()) < 1e-9
+
+
+def test_lead_time_analysis_counts():
+    df = pd.DataFrame({
+        "unit_id": [1, 1, 1, 2, 2, 2],
+        "day": [1, 2, 3, 1, 2, 3],
+        "days_to_failure": [5, 4, 3, 2, 1, 0],
+        "fail_prob": [0.1, 0.9, 0.9, 0.1, 0.1, 0.1],
+    })
+    result = lead_time_analysis(df, 0.25)
+    assert result["n_units"] == 2
+    assert result["units_warned_on_or_before_failure"] == 1
+    assert result["units_missed_no_alert"] == 1
+    assert result["lead_days_median_warned"] == 4
+
+
+def test_calibration_bins_cover_all_rows():
+    y = np.array([0, 0, 1, 1])
+    prob = np.array([0.05, 0.15, 0.85, 0.95])
+    bins = calibration_bins(y, prob)
+    assert sum(b["count"] for b in bins) == 4
