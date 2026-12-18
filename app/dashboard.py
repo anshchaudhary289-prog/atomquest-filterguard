@@ -35,8 +35,7 @@ DATA_PATH = os.path.join(BASE_DIR, "data", "synthetic_filter_data.csv")
 MODEL_PATH = os.path.join(BASE_DIR, "model", "filterguard_model.pkl")
 
 from app.config import FAIL_PROB_THRESHOLD, TDS_FAILURE_THRESHOLD
-
-SLOPE_WINDOW = 5
+from model.train_model import FEATURE_COLS, add_features
 
 
 # ---------------------------------------------------------------------------
@@ -64,39 +63,14 @@ def load_metrics():
 
 
 # ---------------------------------------------------------------------------
-# Feature engineering (matches Module 2 exactly)
+# Feature engineering (shared with Module 2 exactly — trailing only)
 # ---------------------------------------------------------------------------
-def _slope(series):
-    if len(series) < 2:
-        return np.nan
-    x = np.arange(len(series), dtype=float)
-    return float(np.polyfit(x, series.values, 1)[0])
-
-
 @st.cache_data
 def enrich_features(df):
-    out = df.copy()
-    slope_map = {
-        "tds_ppm": "tds_slope_5d",
-        "flow_rate_lpm": "flow_slope_5d",
-        "pressure_diff_psi": "pressure_slope_5d",
-    }
-    for col, slope_col in slope_map.items():
-        out[slope_col] = (
-            out.groupby("unit_id")[col]
-            .transform(lambda s: s.rolling(window=SLOPE_WINDOW, min_periods=2).apply(_slope, raw=False))
-        )
-    feature_cols = [
-        "tds_slope_5d",
-        "flow_slope_5d",
-        "pressure_slope_5d",
-        "tds_ppm",
-        "flow_rate_lpm",
-        "pressure_diff_psi",
-        "day",
-    ]
+    out = add_features(df)
+    feature_cols = FEATURE_COLS
     model = load_model()
-    model_rows = out.dropna(subset=list(slope_map.values())).copy()
+    model_rows = out.dropna(subset=["tds_slope_5d", "flow_slope_5d", "pressure_slope_5d"]).copy()
     probs = model.predict_proba(model_rows[feature_cols])[:, 1]
     model_rows["fail_prob"] = probs
     out = out.merge(model_rows[["unit_id", "day", "fail_prob"]], on=["unit_id", "day"], how="left")
