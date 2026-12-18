@@ -9,7 +9,7 @@ FilterGuard is a simulated software-only prototype that estimates the **probabil
 [![Python](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/)
 [![scikit-learn](https://img.shields.io/badge/scikit--learn-1.9.1-orange.svg)](https://scikit-learn.org/)
 [![Streamlit](https://img.shields.io/badge/streamlit-1.66.1-red.svg)](https://streamlit.io/)
-[![Tests](https://img.shields.io/badge/tests-40%20passed-brightgreen.svg)](https://github.com/anshchaudhary289-prog/atomquest-filterguard/tree/main/tests/)
+[![Tests](https://img.shields.io/badge/tests-48%20passed-brightgreen.svg)](https://github.com/anshchaudhary289-prog/atomquest-filterguard/tree/main/tests/)
 
 ---
 
@@ -75,7 +75,7 @@ flowchart LR
 Simulates 200 virtual purifier units, each over a 120–180 day filter lifecycle. Each unit's TDS degrades upward on an **exponential curve** toward a ~150 ppm ceiling, flow rate declines as the filter clogs, and pressure rises as flow declines. Gaussian noise is added to each sensor reading. Each unit's degradation rate is randomized ±20% so curves are not identical.
 
 **Module 2 — Model Training** (`model/train_model.py`)
-Engineers trailing 5-day slope features plus current readings and filter age. Trains and compares three models on a unit-level 64/16/20 train/validation/test split. Selects the classification threshold on the validation set only. Saves the trained model and metrics.
+Engineers 24 trailing-only features (5/10/15-day slopes, TDS acceleration, 7-day rolling statistics, threshold-proximity features, current readings, filter age). Compares 12 configurations (base vs extended features × 6 model/imbalance variants) on the validation set of a unit-level 64/16/20 split, selects a safety-first operating threshold on validation only, and saves the model plus paper-grade evaluation (PR-AUC, unit-level cross-validation, calibration, feature ablation, lead-time analysis) to `model/training_metrics.json`. See `docs/reports/IMPROVEMENT_REPORT_2026-12-18.md`.
 
 **Module 3 — Dashboard** (`app/dashboard.py`)
 Streamlit demo interface with unit selection, **simulated** sensor trend charts (played back from the generated CSV, not live telemetry), failure-risk probability, playback controls, and a retrospective comparison banner.
@@ -113,6 +113,11 @@ All features are computed from current and historical readings only — no futur
 | `flow_rate_lpm` | Current flow rate reading |
 | `pressure_diff_psi` | Current pressure differential reading |
 | `day` | Filter age in days since install |
+| `*_slope_10d`, `*_slope_15d` | Trailing 10/15-day slopes for TDS, flow, pressure |
+| `tds_accel_5d` | Change in 5-day TDS slope vs 5 days ago |
+| `tds_mean/std/max/min_7d`, `flow_mean_7d`, `pressure_mean_7d` | Trailing 7-day rolling statistics |
+| `tds_to_threshold`, `tds_above_90`, `days_above_90_cum` | Proximity to the 100 ppm synthetic failure threshold |
+| `pressure_flow_ratio` | Pressure differential divided by flow rate |
 
 ### Target
 
@@ -134,15 +139,9 @@ Split is stratified by unit-level positive-rate quartile.
 
 ### Models Compared
 
-Three models were trained and compared on the validation set:
+Twelve configurations were compared on the validation set: base (7) vs extended (24) features, across GradientBoosting, GradientBoosting with balanced `sample_weight`, HistGradientBoosting, HistGradientBoosting with `class_weight="balanced"`, RandomForest (`class_weight="balanced"`) and LogisticRegression (`class_weight="balanced"`). Full validation numbers for every configuration are in `model/training_metrics.json` (`experiments_validation`).
 
-| Model | Class Imbalance Handling | Validation AUC | Validation F1 |
-|---|---|---|---|
-| GradientBoostingClassifier | Not supported by API | 0.967 | 0.590 |
-| RandomForestClassifier | `class_weight="balanced"` | 0.965 | 0.573 |
-| LogisticRegression | `class_weight="balanced"` | 0.718 | 0.226 |
-
-**Note:** `GradientBoostingClassifier` in scikit-learn does not support a `class_weight` parameter. Class imbalance handling (`class_weight="balanced"`) was applied to RandomForest and LogisticRegression only. GradientBoosting was selected as the final model based on validation F1-score.
+Selected configuration: **extended features + GradientBoosting** (validation AUC 0.9869, PR-AUC 0.8101). Balanced sample weighting did not help once extended features were used (validation F1 at the operating point 0.7383 vs 0.7725 unweighted); the gain came almost entirely from the richer trailing features — removing the 7-day rolling-statistics group drops validation PR-AUC from 0.8101 to 0.5662 (ablation in the metrics file).
 
 ### Class Imbalance
 
@@ -150,37 +149,41 @@ The dataset is severely imbalanced: approximately 17.8 negatives for every 1 pos
 
 ### Threshold Selection
 
-Nine probability thresholds (0.10–0.90) were evaluated on the **validation set only**. The threshold maximizing validation F1-score (0.30) was selected and then applied to the test set. The test set was never used for threshold tuning.
+Thresholds on a fine grid (0.05–0.95) were evaluated on the **validation set only**. Safety-first rule (from the ML improvement audit): among thresholds with validation recall ≥ 80% and false-positive rate ≤ 15%, pick the one maximising validation F1. That gave **0.25** (validation recall 85.55%, precision 70.42%, F1 0.7725, FPR 2.00%). The test set was never used for threshold or configuration selection.
 
 ---
 
 ## Evaluation Results
 
-All metrics below are from the held-out test set (40 units, 6,031 rows), reproduced and verified.
+All metrics below are from the held-out test set (40 units, 6,031 rows), reproduced and verified on 2026-12-18. Previous baseline (7 features, threshold 0.30) in brackets.
 
-| Metric | Value |
+| Metric | Value (baseline) |
 |---|---|
-| Test-set accuracy | 94.00% |
-| Precision | 45.78% |
-| Recall | 71.25% |
-| F1-score | 55.75% |
-| False-negative rate (missed failures) | 28.75% |
-| False-positive rate | 4.73% |
-| ROC-AUC | 0.96 |
-| Confusion matrix (tn, fp, fn, tp) | (5,441, 270, 92, 228) |
-| Classification threshold | 0.20 (operational; 0.30 was validation-selected during training) |
-| Model | GradientBoostingClassifier |
+| Test-set accuracy | 97.16% (94.00%) |
+| Precision | 68.49% (45.78%) |
+| Recall | 86.25% (71.25%) |
+| F1-score | 76.35% (55.75%) |
+| False-negative rate (missed failures) | 13.75% (28.75%) |
+| False-positive rate | 2.22% (4.73%) |
+| ROC-AUC | 0.9872 (0.9635) |
+| PR-AUC (average precision) | 0.8004 (not previously reported) |
+| Brier score | 0.0194 |
+| Confusion matrix (tn, fp, fn, tp) | (5,584, 127, 44, 276) |
+| Classification threshold | 0.25 (validation-selected, safety-first rule) |
+| Model | GradientBoostingClassifier, 24 extended trailing features |
+
+Unit-level 5-fold GroupKFold cross-validation on train+validation units: selected configuration AUC 0.9890 ± 0.0014, PR-AUC 0.8262 ± 0.0249; original baseline AUC 0.9667 ± 0.0025, PR-AUC 0.5405 ± 0.0258.
+
+**Lead time (test units):** all 40/40 units received an alert on or before the failure day; median first-alert lead 8.5 days before failure (mean 8.7, range 1–17); 37/40 warned at least 3 days before, 32/40 at least 5 days before. Honest caveat: 23/40 first alerts fired more than 7 days before failure — earlier than the prediction window — so part of the "warning" is early/false alerting, consistent with precision below 70%.
 
 ### Honest Interpretation
 
-- **Accuracy (94.00%)** is inflated by severe class imbalance — 94.7% of rows are negatives. A model that always predicts "no failure" would achieve ~94.7% accuracy.
-- **Recall (71.25%)** means the model identifies about 7 out of 10 actual failures within the 7-day window.
-- **False-negative rate (28.75%)** means the model misses about 3 out of 10 actual failures — the safety-relevant error.
-- **Precision (45.78%)** means about half of positive predictions are true failures.
+- **Accuracy (97.16%)** is still flattered by class imbalance — 94.7% of rows are negatives.
+- **Recall (86.25%)** means about 6 out of 7 failure-window days are caught; the model still misses 13.75%.
+- **Precision (68.49%)** means roughly 1 in 3 positive predictions is a false alarm.
+- Calibration is reasonable overall (Brier 0.0194) but mid-range probabilities (0.2–0.4) understate the observed failure rate; see `calibration_bins_test` in the metrics file.
 
-**These results are simulated on synthetic data.** The model has **not** been validated on real purifier hardware or field data. The 100 ppm threshold is this experiment's chosen synthetic threshold, not a universal drinking-water safety or filter-replacement standard. The operational threshold (0.20) is experimental and should not be interpreted as production-ready; the validation-selected threshold during training was 0.30.
-
----
+**These results are simulated on synthetic data.** The model has **not** been validated on real purifier hardware or field data. The 100 ppm threshold is this experiment's chosen synthetic threshold, not a universal drinking-water safety or filter-replacement standard. The 0.25 threshold was selected on synthetic validation data and is not production-validated. Full details: `docs/reports/IMPROVEMENT_REPORT_2026-12-18.md`.
 
 ## Dashboard Features
 
@@ -191,7 +194,7 @@ The Streamlit dashboard (`app/dashboard.py`) provides a simulated demonstration 
 3. **Failure-risk prediction** — the model's probability of failure within 7 days, computed from current and historical readings up to the selected day only (no future-day scan)
 4. **Playback controls** — slider plus Previous/Next/Reset buttons and auto-simulate with Slow/Normal/Fast speed options
 5. **Retrospective comparison banner** — explicitly labeled as retrospective; compares the reactive alert day (TDS crosses 100 ppm) vs. the FilterGuard alert day (model probability exceeds threshold) to show simulated advance-warning days gained
-6. **Simulated fail-safe panel** — when the model's failure probability ≥ 20%, displays a simulated "FAIL-SAFE TRIGGERED" alert with an explicit disclaimer that physical actuation (relay-driven valve) is not part of the Round 3 software roadmap
+6. **Simulated fail-safe panel** — when the model's failure probability ≥ 25%, displays a simulated "FAIL-SAFE TRIGGERED" alert with an explicit disclaimer that physical actuation (relay-driven valve) is not part of the Round 3 software roadmap
 7. **Business impact panel** — illustrative scenario calculations for early-warning advantage and projected cost savings, with visible assumptions and user-adjustable inputs; clearly labeled as illustrative, not measured
 
 ### Screenshots
@@ -208,7 +211,7 @@ Genuine dashboard screenshots captured from the running Streamlit app:
 
 ![Dashboard alert state](docs/screenshots/dashboard-alert.png)
 
-*Model probability ≥ 20%, fail-safe panel displayed with simulated alert. Sensor readings and prediction correspond to the selected day.*
+*Model probability ≥ 25%, fail-safe panel displayed with simulated alert. Sensor readings and prediction correspond to the selected day.*
 
 **Multi-unit example — unit selection**
 
@@ -341,12 +344,12 @@ Run `python model/train_model.py` to retrain the model and regenerate `model/fil
 
 ### Test Suite
 
-The project includes **40 automated tests** across three files:
+The project includes **48 automated tests** across three files:
 
 | Test File | Tests | Coverage |
 |---|---|---|
 | `tests/test_data_generation.py` | 12 | DataFrame structure, lifecycle range, label correctness, reproducibility, missing values, duplicates |
-| `tests/test_model_training.py` | 16 | Slope calculation, feature engineering, threshold evaluation, metrics validation, model comparison |
+| `tests/test_model_training.py` | 22 | Slope calculation, feature engineering, threshold evaluation, metrics validation, model comparison |
 | `tests/test_dashboard_logic.py` | 12 | Fail-safe activation, business impact formula, prediction uses current readings only, label logic |
 
 Run all tests:
@@ -367,15 +370,15 @@ pytest tests/
 - **No real-world validation:** The model has not been tested on actual purifier field data.
 - **Illustrative business savings:** Cost impact figures are hypothetical scenarios with visible assumptions, not measured results.
 - **No fleet telemetry evidence:** Scalability claims are hypothetical; no real IoT fleet deployment exists.
-- **Class imbalance:** 94.7% of rows are negatives, which inflates accuracy. The model misses ~3 out of 10 actual failures (FNR 28.75%).
-- **Experimental threshold:** The 0.30 probability threshold was selected on synthetic validation data during training; the operational threshold is now 0.20 (also selected on synthetic validation data and not production-validated).
+- **Class imbalance:** 94.7% of rows are negatives, which inflates accuracy. The model still misses ~1 out of 7 failure-window days (FNR 13.75%), and 23/40 test units alerted earlier than the 7-day window.
+- **Experimental threshold:** The 0.25 probability threshold was selected on synthetic validation data (safety-first rule) and is not production-validated.
 - **100 ppm is not universal:** The TDS failure threshold is this experiment's chosen synthetic value, not a drinking-water safety standard.
 
 ---
 
 ## Future Scope
 
-- **Model calibration:** Improve recall and reduce false-negative rate through feature engineering and threshold tuning
+- **Model calibration:** Mid-range probabilities understate observed failure rates; Platt/isotonic calibration on real data is future work
 - **Production deployment:** Streamlit deployment improvements and multi-user support
 - **Validation planning:** Design field-testing protocol for real purifier telemetry validation
 

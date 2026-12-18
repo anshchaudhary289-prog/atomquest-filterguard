@@ -16,15 +16,7 @@ DATA_PATH = os.path.join(BASE_DIR, "data", "synthetic_filter_data.csv")
 MODEL_PATH = os.path.join(BASE_DIR, "model", "filterguard_model.pkl")
 METRICS_PATH = os.path.join(BASE_DIR, "model", "training_metrics.json")
 
-FEATURE_COLS = [
-    "tds_slope_5d",
-    "flow_slope_5d",
-    "pressure_slope_5d",
-    "tds_ppm",
-    "flow_rate_lpm",
-    "pressure_diff_psi",
-    "day",
-]
+from model.train_model import FEATURE_COLS, add_features
 
 
 def check_file_exists(path, label):
@@ -66,29 +58,13 @@ def check_model_loadable():
         return None
 
 
-def _slope(values):
-    """Least-squares slope of a short series; x = 0..n-1 within the window.
-
-    Same math as model/train_model.py:_slope, reimplemented here in plain
-    Python so the health check needs no numpy.
-    """
-    n = len(values)
-    if n < 2:
-        return 0.0
-    mean_x = (n - 1) / 2.0
-    mean_y = sum(values) / n
-    num = sum((i - mean_x) * (y - mean_y) for i, y in enumerate(values))
-    den = sum((i - mean_x) ** 2 for i in range(n))
-    return num / den if den else 0.0
-
-
 def check_model_predicts(model, df):
     """Smoke-test inference on one real feature row.
 
     Loading a pickle only proves it deserializes — a stale model trained on
     a different feature set would still load and then fail at predict time
     in the dashboard. So build one FEATURE_COLS row from real data (last
-    day of the first unit, trailing 5-day slopes like train_model.py) and
+    day of the first unit, trailing features like train_model.py) and
     run predict/predict_proba on it.
     """
     try:
@@ -99,18 +75,9 @@ def check_model_predicts(model, df):
             )
             return False
         first_unit = df["unit_id"].iloc[0]
-        unit_df = df[df["unit_id"] == first_unit].sort_values("day").tail(5)
-        last = unit_df.iloc[-1]
-        features = {
-            "tds_slope_5d": _slope(unit_df["tds_ppm"].tolist()),
-            "flow_slope_5d": _slope(unit_df["flow_rate_lpm"].tolist()),
-            "pressure_slope_5d": _slope(unit_df["pressure_diff_psi"].tolist()),
-            "tds_ppm": float(last["tds_ppm"]),
-            "flow_rate_lpm": float(last["flow_rate_lpm"]),
-            "pressure_diff_psi": float(last["pressure_diff_psi"]),
-            "day": float(last["day"]),
-        }
-        row = pd.DataFrame([features], columns=FEATURE_COLS)
+        enriched = add_features(df[df["unit_id"] == first_unit].copy())
+        last = enriched.dropna(subset=["tds_slope_5d"]).iloc[-1]
+        row = pd.DataFrame([last[FEATURE_COLS]], columns=FEATURE_COLS)
         pred = int(model.predict(row)[0])
         if pred not in (0, 1):
             print(f"FAIL: Model predicted unexpected class: {pred}")
