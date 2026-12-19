@@ -1,6 +1,10 @@
-pandas
-numpy
-scikit-learn
-streamlit
-plotly
-joblib
+# Runtime dependencies (dashboard + model inference). Python 3.11+.
+# Versions are minimums known to work; the trained model pickle was
+# produced with scikit-learn 1.10 — loading it with a much older
+# scikit-learn may warn or fail, so keep scikit-learn reasonably recent.
+pandas>=2.0
+numpy>=1.24
+scikit-learn>=1.5
+streamlit>=1.30
+plotly>=5.0
+joblib>=1.3
