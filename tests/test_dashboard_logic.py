@@ -31,22 +31,22 @@ def test_fail_safe_not_triggered_when_prob_below_threshold():
 
 
 def test_fail_safe_not_triggered_at_0_19():
-    """Fail-safe should NOT trigger when probability is 0.24 (below 0.25 threshold)."""
-    prob = 0.24
+    """Fail-safe should NOT trigger when probability is 0.29 (below 0.30 threshold)."""
+    prob = 0.29
     triggered = prob >= FAIL_PROB_THRESHOLD
     assert triggered is False
 
 
 def test_fail_safe_triggered_at_0_25():
-    """Fail-safe SHOULD trigger when probability is exactly 0.25 (>= comparison)."""
-    prob = 0.25
+    """Fail-safe SHOULD trigger when probability is exactly 0.30 (>= comparison)."""
+    prob = 0.30
     triggered = prob >= FAIL_PROB_THRESHOLD
     assert triggered is True
 
 
 def test_fail_safe_triggered_at_0_21():
-    """Fail-safe SHOULD trigger when probability is 0.26 (above 0.25 threshold)."""
-    prob = 0.26
+    """Fail-safe SHOULD trigger when probability is 0.31 (above 0.30 threshold)."""
+    prob = 0.31
     triggered = prob >= FAIL_PROB_THRESHOLD
     assert triggered is True
 
@@ -99,8 +99,8 @@ def test_tds_failure_threshold_is_100():
 
 
 def test_fail_prob_threshold_is_020():
-    """Fail-safe trigger threshold should be 0.25."""
-    assert FAIL_PROB_THRESHOLD == 0.25
+    """Fail-safe trigger threshold should be 0.30 (round-2 validation-selected)."""
+    assert FAIL_PROB_THRESHOLD == 0.30
 
 
 def test_prediction_uses_current_readings_only():

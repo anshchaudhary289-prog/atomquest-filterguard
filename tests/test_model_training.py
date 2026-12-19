@@ -274,3 +274,33 @@ def test_calibration_bins_cover_all_rows():
     prob = np.array([0.05, 0.15, 0.85, 0.95])
     bins = calibration_bins(y, prob)
     assert sum(b["count"] for b in bins) == 4
+
+
+def test_expected_calibration_error_perfect():
+    from model.train_model import expected_calibration_error
+    y = np.array([0, 0, 1, 1])
+    p = np.array([0.0, 0.0, 1.0, 1.0])
+    assert expected_calibration_error(y, p) == 0.0
+
+
+def test_expected_calibration_error_worst():
+    from model.train_model import expected_calibration_error
+    y = np.array([0, 0, 1, 1])
+    p = np.array([1.0, 1.0, 0.0, 0.0])
+    assert expected_calibration_error(y, p) == 1.0
+
+
+def test_tuned_isotonic_variant_fits_with_groups():
+    """Round-2 calibrated variant must fit with unit-grouped calibration folds."""
+    from model.train_model import fit_model, make_models
+    rng = np.random.default_rng(0)
+    n_units, per = 20, 30
+    X = pd.DataFrame(rng.normal(size=(n_units * per, len(FEATURE_COLS))),
+                     columns=FEATURE_COLS)
+    y = (X[FEATURE_COLS[0]] + rng.normal(size=len(X)) > 0).astype(int).values
+    groups = np.repeat(np.arange(n_units), per)
+    model, use_sw = make_models()["GradientBoosting_tuned_isotonic"]
+    fit_model(model, use_sw, X, y, groups=groups)
+    prob = model.predict_proba(X)[:, 1]
+    assert prob.shape == (len(X),)
+    assert ((prob >= 0) & (prob <= 1)).all()
