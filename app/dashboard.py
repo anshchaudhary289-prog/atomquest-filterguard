@@ -34,7 +34,12 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_PATH = os.path.join(BASE_DIR, "data", "synthetic_filter_data.csv")
 MODEL_PATH = os.path.join(BASE_DIR, "model", "filterguard_model.pkl")
 
+import sys
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
 from app.config import FAIL_PROB_THRESHOLD, TDS_FAILURE_THRESHOLD
+from app.logic import clamp_sim_day, compute_unit_facts, risk_band
 from model.train_model import FEATURE_COLS, add_features
 
 
@@ -82,21 +87,7 @@ def enrich_features(df):
 # ---------------------------------------------------------------------------
 @st.cache_data
 def unit_facts(df):
-    facts = {}
-    for uid, g in df.groupby("unit_id"):
-        g = g.sort_values("day")
-        reactive_day = int(g.loc[g["tds_ppm"] >= TDS_FAILURE_THRESHOLD, "day"].iloc[0])
-        alert_rows = g[g["fail_prob"] >= FAIL_PROB_THRESHOLD]
-        alert_day = int(alert_rows["day"].iloc[0]) if len(alert_rows) else None
-        advance = (reactive_day - alert_day) if alert_day is not None else None
-        facts[uid] = {
-            "reactive_day": reactive_day,
-            "alert_day": alert_day,
-            "advance": advance,
-            "lifecycle": int(g["day"].max()),
-            "base_tds": float(g["tds_ppm"].iloc[0]),
-        }
-    return facts
+    return compute_unit_facts(df)
 
 
 # ---------------------------------------------------------------------------
@@ -136,6 +127,7 @@ if "sim_day" not in st.session_state:
 if "sim_playing" not in st.session_state:
     st.session_state.sim_playing = False
 
+st.session_state.sim_day = clamp_sim_day(st.session_state.sim_day, lifecycle)
 col_sld, col_btns = st.sidebar.columns([3, 1])
 today = col_sld.slider("Today (day)", 1, lifecycle, value=st.session_state.sim_day)
 if st.session_state.sim_day != today:
@@ -206,7 +198,8 @@ else:
 k1, k2, k3, k4 = st.columns(4)
 k1.metric("Unit", selected_unit)
 k2.metric("Day", f"{today} / {lifecycle}")
-k3.metric("P(failure ≤ 7 days)", f"{prob:.0%}" if prob is not None else "insufficient data")
+k3.metric("P(failure ≤ 7 days)", f"{prob:.0%}" if prob is not None else "insufficient data",
+          help=f"Risk band: {risk_band(prob)} (alert threshold {FAIL_PROB_THRESHOLD:.0%})")
 k4.metric("Reactive alert day", reactive_day if reactive_day is not None else "—")
 
 # ---------------------------------------------------------------------------
@@ -290,7 +283,7 @@ with c1:
 with c2:
     st.markdown("**FilterGuard alert** (this model, simulated)")
     st.metric("Triggers on day", alert_day if alert_day is not None else "—")
-    st.caption("First day the model's probability of failure within 7 days (computed from readings available that day) exceeded 20%.")
+    st.caption(f"First day the model's probability of failure within 7 days (computed from readings available that day) exceeded {FAIL_PROB_THRESHOLD:.0%}.")
 with c3:
     st.markdown("**Advance warning gained** (simulated)")
     if advance is not None:
@@ -306,8 +299,8 @@ with c3:
 st.divider()
 st.header("💼 Module 4 — Business Impact (estimated / projected)")
 
-accuracy = metrics.get("accuracy", None)
-fnr = metrics.get("false_negative_rate", None)
+accuracy = metrics.get("test_accuracy", None)
+fnr = metrics.get("test_false_negative_rate", None)
 advance_list = [v["advance"] for v in facts.values() if v["advance"] is not None]
 avg_advance = float(np.mean(advance_list)) if advance_list else 0.0
 

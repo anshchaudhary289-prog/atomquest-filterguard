@@ -9,8 +9,9 @@ truth for each threshold.
 # imminent-failure alert and the simulated fail-safe panel.
 # Selected on the validation set only (recall >= 0.80, FPR <= 0.15,
 # then max F1) for the extended-feature model; see
-# docs/reports/IMPROVEMENT_REPORT_2026-12-18.md.
-FAIL_PROB_THRESHOLD = 0.25
+# docs/reports/IMPROVEMENT_REPORT_2026-12-19.md (round 2: tuned
+# shallow GradientBoosting + isotonic calibration).
+FAIL_PROB_THRESHOLD = 0.30
 
 # TDS failure threshold (ppm) used to determine the reactive alert day.
 # This is the synthetic experiment's chosen threshold, not a universal
