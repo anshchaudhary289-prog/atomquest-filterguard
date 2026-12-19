@@ -2,6 +2,8 @@
 
 **Turning purifier sensor trends into early filter-failure risk intelligence.**
 
+**Live demo:** https://filterguard-ansh.streamlit.app/
+
 FilterGuard is a simulated software-only prototype that estimates the **probability of water-purifier filter failure within seven days** using only the purifier's existing TDS, flow-rate, and pressure-differential telemetry — no added hardware, no GPU, no cloud, and no paid APIs.
 
 **All data is synthetic.** The system was trained and evaluated on 200 virtual purifier units (120–180 day lifecycles each). No real purifier hardware or field data was used. Results should be interpreted as simulated, not real-world performance.
