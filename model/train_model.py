@@ -29,7 +29,10 @@ Paper-grade evaluation saved to model/training_metrics.json:
   * PR-AUC (average precision) on validation and test
   * unit-level GroupKFold cross-validation on train+validation units
     (selected configuration vs original baseline configuration)
-  * calibration on test: Brier score + reliability-curve bins
+  * calibration on test: Brier score, ECE + reliability-curve bins
+  * round 2: tuned shallow GradientBoosting + isotonic calibration
+    (unit-grouped CV) added to the experiment zoo, selected on
+    validation only like every other configuration
   * feature-group ablation on validation
   * lead-time analysis on test units: first alert day vs failure day
 
@@ -43,6 +46,7 @@ import os
 import joblib
 import numpy as np
 import pandas as pd
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.ensemble import (
     GradientBoostingClassifier,
     HistGradientBoostingClassifier,
@@ -315,6 +319,28 @@ def make_models():
             ),
             False,
         ),
+        # Round 2 (2026-12-19): shallower trees generalised better on
+        # validation (PR-AUC 0.8274 vs 0.8101); isotonic calibration
+        # (unit-grouped CV inside the training set) then improved
+        # probability quality (validation ECE 0.0048 -> 0.0046,
+        # log-loss 0.0608 -> 0.0600) at the same operating F1.
+        "GradientBoosting_tuned": (
+            GradientBoostingClassifier(
+                random_state=RANDOM_SEED, learning_rate=0.1,
+                n_estimators=200, max_depth=2,
+            ),
+            False,
+        ),
+        "GradientBoosting_tuned_isotonic": (
+            CalibratedClassifierCV(
+                GradientBoostingClassifier(
+                    random_state=RANDOM_SEED, learning_rate=0.1,
+                    n_estimators=200, max_depth=2,
+                ),
+                method="isotonic",
+            ),
+            False,
+        ),
         "LogisticRegression": (
             Pipeline([
                 ("scaler", StandardScaler()),
@@ -327,8 +353,17 @@ def make_models():
     }
 
 
-def fit_model(model, use_sample_weight, X, y):
-    if use_sample_weight:
+def fit_model(model, use_sample_weight, X, y, groups=None):
+    if isinstance(model, CalibratedClassifierCV):
+        # Calibrate with unit-grouped folds so no purifier unit appears
+        # on both sides of a calibration fold (same anti-leakage rule
+        # as the main split). Precomputed splits are used because
+        # CalibratedClassifierCV does not forward `groups` to the
+        # splitter in all scikit-learn versions.
+        if groups is not None:
+            model.cv = list(GroupKFold(n_splits=5).split(X, y, groups))
+        model.fit(X, y)
+    elif use_sample_weight:
         model.fit(X, y, sample_weight=balanced_sample_weight(y))
     else:
         model.fit(X, y)
@@ -358,6 +393,18 @@ def calibration_bins(y_true, y_prob, n_bins=10):
                 "observed_rate": float(y_true[mask].mean()),
             })
     return bins
+
+
+def expected_calibration_error(y_true, y_prob, n_bins=10):
+    """ECE: count-weighted |mean predicted - observed rate| over bins."""
+    bins = calibration_bins(y_true, y_prob, n_bins=n_bins)
+    total = sum(b["count"] for b in bins)
+    if total == 0:
+        return 0.0
+    return float(sum(
+        b["count"] / total * abs(b["mean_predicted"] - b["observed_rate"])
+        for b in bins if b["count"]
+    ))
 
 
 def lead_time_analysis(df_with_prob, threshold):
@@ -413,7 +460,7 @@ def group_cv_evaluation(data, feature_cols, model_name, n_splits=5):
     aucs, pr_aucs = [], []
     for train_idx, val_idx in GroupKFold(n_splits=n_splits).split(X, y, groups):
         model, use_sw = make_models()[model_name]
-        fit_model(model, use_sw, X.iloc[train_idx], y[train_idx])
+        fit_model(model, use_sw, X.iloc[train_idx], y[train_idx], groups=groups[train_idx])
         prob = model.predict_proba(X.iloc[val_idx])[:, 1]
         aucs.append(roc_auc_score(y[val_idx], prob))
         pr_aucs.append(average_precision_score(y[val_idx], prob))
@@ -478,7 +525,7 @@ def main():
     for fs_name, cols in feature_sets.items():
         for model_name in make_models():
             model, use_sw = make_models()[model_name]
-            fit_model(model, use_sw, train[cols], y_train)
+            fit_model(model, use_sw, train[cols], y_train, groups=train["unit_id"].values)
             val_prob = model.predict_proba(val[cols])[:, 1]
             op, _ = select_operating_threshold(y_val, val_prob)
             f1_best, _ = select_threshold(y_val, val_prob)
@@ -489,6 +536,8 @@ def main():
                 "n_features": len(cols),
                 "val_auc": float(roc_auc_score(y_val, val_prob)),
                 "val_pr_auc": float(average_precision_score(y_val, val_prob)),
+                "val_brier": float(brier_score_loss(y_val, val_prob)),
+                "val_ece": float(expected_calibration_error(y_val, val_prob)),
                 "operating_threshold": op["threshold"],
                 "val_recall_at_operating": op["recall"],
                 "val_precision_at_operating": op["precision"],
@@ -569,13 +618,15 @@ def main():
         for group, group_cols in FEATURE_GROUPS.items():
             cols = [c for c in FEATURE_COLS if c not in group_cols]
             model, use_sw = make_models()[best_exp["model"]]
-            fit_model(model, use_sw, train[cols], y_train)
+            fit_model(model, use_sw, train[cols], y_train, groups=train["unit_id"].values)
             val_prob = model.predict_proba(val[cols])[:, 1]
             op, _ = select_operating_threshold(y_val, val_prob)
             ablation[group] = {
                 "removed_features": group_cols,
                 "val_auc": float(roc_auc_score(y_val, val_prob)),
                 "val_pr_auc": float(average_precision_score(y_val, val_prob)),
+                "val_brier": float(brier_score_loss(y_val, val_prob)),
+                "val_ece": float(expected_calibration_error(y_val, val_prob)),
                 "val_pr_auc_delta_vs_full": float(
                     average_precision_score(y_val, val_prob) - best_exp["val_pr_auc"]
                 ),
@@ -627,6 +678,7 @@ def main():
         "test_false_negative_rate": float(test_metrics["false_negative_rate"]),
         "test_false_positive_rate": float(test_metrics["false_positive_rate"]),
         "test_brier_score": brier,
+        "test_ece": float(expected_calibration_error(y_test, test_prob)),
         "calibration_bins_test": calib,
         "lead_time_test": lead,
         "train_units": int(len(train_units)),
